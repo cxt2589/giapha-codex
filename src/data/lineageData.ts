@@ -6,8 +6,8 @@
 import { AncestorNode, LineageNews, AnniversaryEvent, ClanContribution } from '../types';
 
 export const COMPONENT_IMAGES = {
-  inkLandscape: '/src/assets/images/vietnamese_ink_landscape_1779856029849.png',
-  templeRoof: '/src/assets/images/ancient_temple_roof_1779856049722.png',
+  inkLandscape: '/images/vietnamese_ink_landscape_1779856029849.png?v=20260529b',
+  templeRoof: '/images/ancient_temple_roof_1779856049722.png?v=20260529b',
 };
 
 // Ancestral family tree - starting from Generation 1 to Generation 5 with expandable sub-members

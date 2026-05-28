@@ -1,4 +1,4 @@
-import React from 'react';
+﻿import React from 'react';
 import * as XLSX from 'xlsx';
 import { 
   Folder, FolderOpen, Save, RefreshCw, FileText, Image, Sliders, Palette, Link, 
@@ -10,6 +10,32 @@ import {
   parseCSVToObjects, buildTreeFromFlatList, flattenTreeToList, mergeFlatLists, DEFAULT_CONFIG
 } from '../utils/configManager';
 import { ANCESTRAL_TREE } from '../data/lineageData';
+
+type ImportIssue = {
+  level: 'error' | 'warning';
+  rowNumber?: number;
+  message: string;
+};
+
+type ImportValidationSummary = {
+  sourceLabel: string;
+  rowCount: number;
+  validPersonCount: number;
+  relationCount: number;
+  spouseCount: number;
+  virtualChildrenCount: number;
+  duplicateNames: string[];
+  errors: ImportIssue[];
+  warnings: ImportIssue[];
+};
+
+type PendingLineageImport = {
+  rows: any[];
+  sourceLabel: string;
+  treeData: any;
+  summary: ImportValidationSummary;
+  postConfirmSettings?: AppConfig;
+};
 
 export default function AdminDashboardSection() {
   // Admin Login gate state
@@ -26,6 +52,7 @@ export default function AdminDashboardSection() {
   const [isImportingFile, setIsImportingFile] = React.useState(false);
   const [syncStatus, setSyncStatus] = React.useState<{type: 'success'|'error'|'idle', msg: string}>({type: 'idle', msg: ''});
   const [syncMode, setSyncMode] = React.useState<'overwrite' | 'merge'>('overwrite');
+  const [pendingLineageImport, setPendingLineageImport] = React.useState<PendingLineageImport | null>(null);
 
   // Flat JSON file backup input
   const [rawLineageInput, setRawLineageInput] = React.useState("");
@@ -84,28 +111,200 @@ export default function AdminDashboardSection() {
     }
   };
 
-  const persistImportedRows = (rows: any[], sourceLabel: string) => {
-    if (rows.length === 0) {
-      throw new Error("File rỗng hoặc không đúng định dạng cột tiêu đề.");
+  const normalizeImportHeader = (value: string) => {
+    return String(value || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/đ/g, "d")
+      .replace(/Đ/g, "D")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+  };
+
+  const normalizeImportText = (value: string) => normalizeImportHeader(value).replace(/[^\w\s-]/g, "");
+
+  const getRowValueByAliases = (row: any, aliases: string[]) => {
+    const normalizedAliases = aliases.map(normalizeImportHeader);
+    const headers = Array.isArray(row?._headers) && row._headers.length > 0
+      ? row._headers
+      : Object.keys(row || {}).filter((key) => !key.startsWith("_"));
+
+    for (const header of headers) {
+      const normalizedHeader = normalizeImportHeader(header);
+      if (normalizedAliases.some((alias) => normalizedHeader === alias || normalizedHeader.includes(alias))) {
+        const value = row[header];
+        if (value !== undefined && value !== null && String(value).trim()) {
+          return String(value).trim();
+        }
+      }
     }
 
+    return "";
+  };
+
+  const extractImportNumber = (value: string) => {
+    const match = String(value || "").match(/\d+/);
+    return match ? Number.parseInt(match[0], 10) : NaN;
+  };
+
+  const analyzeImportRows = (rows: any[], sourceLabel: string) => {
     const existingTreeToMerge = syncMode === 'merge' ? getPersistedTreeData(ANCESTRAL_TREE) : undefined;
-    const newTreeData = buildTreeFromFlatList(rows, existingTreeToMerge);
+    let treeData: any = null;
+    const errors: ImportIssue[] = [];
+    const warnings: ImportIssue[] = [];
 
-    if (!newTreeData || !newTreeData.id) {
-      throw new Error("Không thể dựng cây phả hệ từ dữ liệu vừa nhập. Hãy kiểm tra cột generation, parentId hoặc tên cha/mẹ.");
+    if (rows.length === 0) {
+      errors.push({ level: 'error', message: "File rỗng hoặc không có dòng dữ liệu sau tiêu đề." });
+    } else {
+      try {
+        treeData = buildTreeFromFlatList(rows, existingTreeToMerge);
+      } catch (err: any) {
+        errors.push({
+          level: 'error',
+          message: err?.message || "Không thể dựng cây phả hệ từ dữ liệu vừa nhập."
+        });
+      }
     }
 
-    savePersistedTreeData(newTreeData);
+    if (!treeData || !treeData.id) {
+      errors.push({ level: 'error', message: "Không thể dựng cây phả hệ từ dữ liệu vừa nhập." });
+    }
 
-    if (newTreeData._diagnostics) {
-      setDiagnostics(newTreeData._diagnostics);
+    rows.forEach((row, index) => {
+      const rowNumber = index + 2;
+      const name = getRowValueByAliases(row, ["name", "ho va ten", "họ và tên", "ten", "tên"]);
+      const generation = getRowValueByAliases(row, ["generation", "doi", "đời", "the he", "thế hệ"]);
+      const birth = getRowValueByAliases(row, ["ngay sinh", "ngày sinh", "nam sinh", "năm sinh", "birthYear", "birth year"]);
+      const residence = getRowValueByAliases(row, ["noi cu tru", "nơi cư trú", "residence", "dia chi", "địa chỉ"]);
+      const generationNumber = extractImportNumber(generation);
+
+      if (!name) {
+        errors.push({ level: 'error', rowNumber, message: "Thiếu họ tên." });
+      }
+      if (!generation || Number.isNaN(generationNumber)) {
+        errors.push({ level: 'error', rowNumber, message: "Thiếu đời/generation hoặc đời không phải số." });
+      }
+
+      if (syncMode === 'overwrite' && !birth) {
+        warnings.push({ level: 'warning', rowNumber, message: `${name || "Dòng chưa có tên"}: thiếu ngày/năm sinh.` });
+      }
+      if (syncMode === 'overwrite' && !residence) {
+        warnings.push({ level: 'warning', rowNumber, message: `${name || "Dòng chưa có tên"}: thiếu nơi ở/nơi cư trú.` });
+      }
+    });
+
+    const importDiagnostics = treeData?._diagnostics || {};
+    const unlinkedNodes = Array.isArray(importDiagnostics.unlinkedNodes) ? importDiagnostics.unlinkedNodes : [];
+    unlinkedNodes.forEach((node: any) => {
+      const issue = {
+        level: syncMode === 'merge' ? 'warning' as const : 'error' as const,
+        message: `${node.name || node.id}: chưa xác định được cha/mẹ để nối vào cây.`
+      };
+      if (syncMode === 'merge') {
+        warnings.push(issue);
+      } else {
+        errors.push(issue);
+      }
+    });
+
+    const countRelations = (node: any): number => {
+      if (!node || !Array.isArray(node.children)) return 0;
+      return node.children.length + node.children.reduce((sum: number, child: any) => sum + countRelations(child), 0);
+    };
+    const flattened = treeData?.id ? flattenTreeToList(treeData) : [];
+    const relationCount = treeData?.id ? countRelations(treeData) : 0;
+    const spouseNames = new Set<string>();
+
+    flattened.forEach((node: any) => {
+      if (node.spouse) {
+        String(node.spouse).split(/[,/;+\-]+/).forEach((spouse) => {
+          const normalized = normalizeImportText(spouse);
+          if (normalized) spouseNames.add(normalized);
+        });
+      }
+      if (Array.isArray(node.spouseDetails)) {
+        node.spouseDetails.forEach((spouse: any) => {
+          const normalized = normalizeImportText(spouse?.name || "");
+          if (normalized) spouseNames.add(normalized);
+        });
+      }
+    });
+
+    const duplicateNames = Array.isArray(importDiagnostics.duplicateNames) ? importDiagnostics.duplicateNames : [];
+    if (duplicateNames.length > 0) {
+      warnings.push({
+        level: 'warning',
+        message: `Có tên trùng: ${duplicateNames.join(", ")}. Nên bổ sung cột id và parentId để tránh ghép nhầm.`
+      });
+    }
+
+    const summary: ImportValidationSummary = {
+      sourceLabel,
+      rowCount: rows.length,
+      validPersonCount: flattened.length,
+      relationCount,
+      spouseCount: spouseNames.size,
+      virtualChildrenCount: importDiagnostics.virtualChildrenCount || 0,
+      duplicateNames,
+      errors,
+      warnings
+    };
+
+    return { treeData, summary };
+  };
+
+  const prepareImportedRows = (rows: any[], sourceLabel: string, postConfirmSettings?: AppConfig) => {
+    const { treeData, summary } = analyzeImportRows(rows, sourceLabel);
+    setPendingLineageImport({ rows, sourceLabel, treeData, summary, postConfirmSettings });
+
+    if (summary.errors.length > 0) {
+      setSyncStatus({
+        type: 'error',
+        msg: `${sourceLabel}: phát hiện ${summary.errors.length} lỗi nghiêm trọng. Chưa nhập dữ liệu.`
+      });
+      return;
+    }
+
+    setSyncStatus({
+      type: 'idle',
+      msg: `${sourceLabel}: đã đọc ${rows.length} dòng. Vui lòng kiểm tra báo cáo rồi bấm "Xác nhận nhập dữ liệu".`
+    });
+  };
+
+  const confirmPendingLineageImport = () => {
+    if (!pendingLineageImport) return;
+    const { treeData, summary, sourceLabel, postConfirmSettings } = pendingLineageImport;
+
+    if (summary.errors.length > 0) {
+      setSyncStatus({
+        type: 'error',
+        msg: "Không thể nhập vì vẫn còn lỗi nghiêm trọng trong báo cáo kiểm tra."
+      });
+      return;
+    }
+
+    savePersistedTreeData(treeData);
+
+    if (treeData._diagnostics) {
+      setDiagnostics(treeData._diagnostics);
+    }
+
+    if (postConfirmSettings) {
+      setSettings(postConfirmSettings);
+      saveAppSettings(postConfirmSettings);
     }
 
     setSyncStatus({
       type: 'success',
-      msg: `${sourceLabel}: đã nhập thành công ${rows.length} dòng dữ liệu. Cây phả hệ đã được cập nhật.`
+      msg: `${sourceLabel}: đã nhập thành công ${summary.rowCount} dòng. Cây phả hệ đã được cập nhật.`
     });
+    setPendingLineageImport(null);
+  };
+
+  const cancelPendingLineageImport = () => {
+    setPendingLineageImport(null);
+    setSyncStatus({ type: 'idle', msg: 'Đã hủy bản kiểm tra import. Dữ liệu hiện tại chưa thay đổi.' });
   };
 
   const parseWorksheetToRows = (worksheet: XLSX.WorkSheet): any[] => {
@@ -155,7 +354,7 @@ export default function AdminDashboardSection() {
     try {
       if (isCsv) {
         const csvText = await file.text();
-        persistImportedRows(parseCSVToObjects(csvText), file.name);
+        prepareImportedRows(parseCSVToObjects(csvText), file.name);
       } else {
         const workbook = XLSX.read(await file.arrayBuffer(), { type: "array" });
         const firstSheetName = workbook.SheetNames[0];
@@ -164,7 +363,7 @@ export default function AdminDashboardSection() {
         }
 
         const rows = parseWorksheetToRows(workbook.Sheets[firstSheetName]);
-        persistImportedRows(rows, `${file.name} / ${firstSheetName}`);
+        prepareImportedRows(rows, `${file.name} / ${firstSheetName}`);
       }
     } catch (err: any) {
       console.error(err);
@@ -224,35 +423,14 @@ export default function AdminDashboardSection() {
         throw new Error("Tập tin CSV rỗng hoặc không đúng định dạng cột tiêu đề!");
       }
 
-      // Convert flat rows to structured hierarchy
-      const existingTreeToMerge = syncMode === 'merge' ? getPersistedTreeData(ANCESTRAL_TREE) : undefined;
-      const newTreeData = buildTreeFromFlatList(rows, existingTreeToMerge);
-      if (!newTreeData || !newTreeData.id) {
-        throw new Error("Thuật toán dựng cây thất bại. Đảm bảo có dòng với thế hệ (generation) là 1 hoặc chỉ định parentId chính xác.");
-      }
-
-      // Save sync tree data to storage
-      savePersistedTreeData(newTreeData);
-
-      // Save settings state
       const updatedSettings = {
         ...settings,
         googleSheetId: finalGid ? `${finalId}#gid=${finalGid}` : finalId,
         googleSheetSyncEnabled: true,
         googleSheetLastSynced: new Date().toLocaleString('vi-VN')
       };
-      setSettings(updatedSettings);
-      saveAppSettings(updatedSettings);
 
-      // Save diagnostics to state
-      if (newTreeData._diagnostics) {
-        setDiagnostics(newTreeData._diagnostics);
-      }
-
-      setSyncStatus({
-        type: 'success', 
-        msg: `Đồng bộ thành công! Tìm thấy ${rows.length} thành viên chi dòng họ trong Sheet. Cây phả hệ đã tự động cập nhật.`
-      });
+      prepareImportedRows(rows, `Google Sheet ${finalGid ? `gid ${finalGid}` : finalId}`, updatedSettings);
     } catch (err: any) {
       console.error(err);
       setSyncStatus({
@@ -548,6 +726,104 @@ export default function AdminDashboardSection() {
                       </span>
                     </div>
                   </div>
+
+                  {pendingLineageImport && (
+                    <div className={`border rounded-lg p-4 space-y-4 ${
+                      pendingLineageImport.summary.errors.length > 0
+                        ? 'bg-red-50 border-red-200'
+                        : 'bg-emerald-50 border-emerald-200'
+                    }`}>
+                      <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
+                        <div>
+                          <div className="text-[10px] font-mono uppercase tracking-wider text-ink-charcoal/50">
+                            Báo cáo kiểm tra import
+                          </div>
+                          <h4 className="font-serif text-sm font-black text-primary">
+                            {pendingLineageImport.summary.sourceLabel}
+                          </h4>
+                          <p className="text-[10.5px] text-ink-charcoal/65 leading-relaxed">
+                            Dữ liệu mới chỉ được kiểm tra, chưa ghi vào gia phả hiện tại. Nếu không có lỗi nghiêm trọng, bấm xác nhận để cập nhật.
+                            {pendingLineageImport.postConfirmSettings && (
+                              <span className="block mt-1 text-emerald-800 font-semibold">
+                                Nguồn Google Sheet cũng sẽ được lưu sau khi xác nhận.
+                              </span>
+                            )}
+                          </p>
+                        </div>
+
+                        <div className="flex gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={confirmPendingLineageImport}
+                            disabled={pendingLineageImport.summary.errors.length > 0}
+                            className="px-3 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 disabled:text-slate-500 text-white rounded text-[10.5px] font-sans font-bold shadow-sm"
+                          >
+                            Xác nhận nhập dữ liệu
+                          </button>
+                          <button
+                            type="button"
+                            onClick={cancelPendingLineageImport}
+                            className="px-3 py-2 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 rounded text-[10.5px] font-sans font-bold shadow-sm"
+                          >
+                            Hủy
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
+                        {[
+                          ['Dòng đọc được', pendingLineageImport.summary.rowCount],
+                          ['Người hợp lệ', pendingLineageImport.summary.validPersonCount],
+                          ['Quan hệ cha-con', pendingLineageImport.summary.relationCount],
+                          ['Vợ/chồng đọc được', pendingLineageImport.summary.spouseCount],
+                          ['Con tự tạo', pendingLineageImport.summary.virtualChildrenCount]
+                        ].map(([label, value]) => (
+                          <div key={String(label)} className="bg-white/90 border border-white rounded p-2 text-center">
+                            <div className="text-[9px] font-mono text-ink-charcoal/45 uppercase">{label}</div>
+                            <div className="text-lg font-bold text-ink-charcoal">{value}</div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div className="bg-white border border-red-100 rounded p-3 space-y-2">
+                          <div className="flex items-center gap-1.5 text-[11px] font-bold text-red-900">
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            <span>Lỗi nghiêm trọng ({pendingLineageImport.summary.errors.length})</span>
+                          </div>
+                          {pendingLineageImport.summary.errors.length > 0 ? (
+                            <div className="max-h-40 overflow-y-auto space-y-1 pr-1">
+                              {pendingLineageImport.summary.errors.slice(0, 30).map((issue, index) => (
+                                <div key={`${issue.message}-${index}`} className="text-[10.5px] text-red-950 bg-red-50 border border-red-100 rounded px-2 py-1">
+                                  {issue.rowNumber ? `Dòng ${issue.rowNumber}: ` : ''}{issue.message}
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="text-[10.5px] text-emerald-800">Không có lỗi chặn import.</p>
+                          )}
+                        </div>
+
+                        <div className="bg-white border border-amber-100 rounded p-3 space-y-2">
+                          <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-900">
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            <span>Cảnh báo có thể bổ sung sau ({pendingLineageImport.summary.warnings.length})</span>
+                          </div>
+                          {pendingLineageImport.summary.warnings.length > 0 ? (
+                            <div className="max-h-40 overflow-y-auto space-y-1 pr-1">
+                              {pendingLineageImport.summary.warnings.slice(0, 30).map((issue, index) => (
+                                <div key={`${issue.message}-${index}`} className="text-[10.5px] text-amber-950 bg-amber-50 border border-amber-100 rounded px-2 py-1">
+                                  {issue.rowNumber ? `Dòng ${issue.rowNumber}: ` : ''}{issue.message}
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="text-[10.5px] text-emerald-800">Không có cảnh báo.</p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                   {settings.googleSheetLastSynced && (
                     <p className="text-[10px] font-mono text-emerald-800/70">
@@ -1369,3 +1645,4 @@ export default function AdminDashboardSection() {
     </div>
   );
 }
+

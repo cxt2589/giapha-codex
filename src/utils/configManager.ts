@@ -795,19 +795,24 @@ export function buildTreeFromFlatList(flatList: any[], existingTreeToMerge?: any
     if (!node._headers || !node._rawValues) return;
     
     node._headers.forEach((h: string, colIdx: number) => {
-      const cleanHeader = h.trim().toLowerCase();
-      // Inspect only child-name columns like "Con ruột 1".
-      // Skip companion detail columns such as "Giới tính con ruột 1".
-      const isChildNameColumn =
-        (cleanHeader.includes("con ruột") || cleanHeader.startsWith("con ")) &&
-        !cleanHeader.includes("giới tính") &&
+      const cleanHeader = h
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/đ/g, "d")
+        .replace(/Đ/g, "D")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+      const isNormalizedChildNameColumn =
+        (cleanHeader.includes("con ruot") || cleanHeader.startsWith("con ")) &&
+        !cleanHeader.includes("gioi tinh") &&
         !cleanHeader.includes("gender") &&
-        !cleanHeader.includes("ngày sinh") &&
-        !cleanHeader.includes("năm sinh") &&
-        !cleanHeader.includes("số điện thoại") &&
-        !cleanHeader.includes("tình trạng");
+        !cleanHeader.includes("ngay sinh") &&
+        !cleanHeader.includes("nam sinh") &&
+        !cleanHeader.includes("so dien thoai") &&
+        !cleanHeader.includes("tinh trang");
 
-      if (isChildNameColumn) {
+      if (isNormalizedChildNameColumn) {
         const childName = (node._rawValues[colIdx] || "").trim();
         // Skip placeholders
         if (childName && childName !== "undefined" && !childName.toLowerCase().includes("con ruột") && !childName.includes("Họ và tên")) {

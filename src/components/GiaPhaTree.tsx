@@ -467,6 +467,7 @@ export default function GiaPhaTree() {
   // Interactive UI configurations
   const [zoomLevel, setZoomLevel] = React.useState<number>(100);
   const [orientation, setOrientation] = React.useState<'vertical' | 'horizontal'>('vertical');
+  const [isFullTreeView, setIsFullTreeView] = React.useState(false);
 
   const zoomOut = React.useCallback(() => {
     setZoomLevel(prev => Math.max(MIN_TREE_ZOOM, prev - TREE_ZOOM_STEP));
@@ -765,6 +766,80 @@ export default function GiaPhaTree() {
     traverse(treeData);
     return list;
   }, [treeData]);
+
+  const parentIdMap = React.useMemo(() => {
+    const map: Record<string, string | undefined> = {};
+    flatAncestors.forEach((node) => {
+      map[node.id] = node.parentId;
+    });
+    return map;
+  }, [flatAncestors]);
+
+  const doesNodeMatchSearch = React.useCallback((node: AncestorNode, rawTerm: string) => {
+    const term = rawTerm.trim().toLowerCase();
+    if (!term) return false;
+    const spouseText = [
+      node.spouse,
+      ...(node.spouseDetails?.map(detail => detail.name) || [])
+    ].filter(Boolean).join(' ');
+
+    return [
+      node.name,
+      node.title,
+      node.birthYear,
+      node.deathYear,
+      node.motherName,
+      spouseText,
+      node.generation ? `đời ${node.generation}` : ''
+    ].some(value => String(value || '').toLowerCase().includes(term));
+  }, []);
+
+  const searchMatches = React.useMemo(
+    () => flatAncestors.filter(node => doesNodeMatchSearch(node, searchTerm)),
+    [flatAncestors, doesNodeMatchSearch, searchTerm]
+  );
+
+  const expandAncestorsOfNode = React.useCallback((nodeId: string) => {
+    const ancestorIds = new Set<string>();
+    let currentParentId = parentIdMap[nodeId];
+    while (currentParentId) {
+      ancestorIds.add(currentParentId);
+      currentParentId = parentIdMap[currentParentId];
+    }
+
+    if (ancestorIds.size === 0) return;
+    setCollapsedNodes(prev => {
+      const next = { ...prev };
+      ancestorIds.forEach(id => {
+        delete next[id];
+      });
+      return next;
+    });
+  }, [parentIdMap]);
+
+  const selectAndScrollToNode = React.useCallback((node: AncestorNode) => {
+    expandAncestorsOfNode(node.id);
+    setSelectedNode(node);
+    if (isMobile || isFullTreeView) {
+      setIsMobileModalOpen(true);
+    }
+
+    window.setTimeout(() => {
+      const cardId = orientation === 'vertical' ? `vt-node-card-${node.id}` : `hz-node-card-${node.id}`;
+      document.getElementById(cardId)?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+        inline: 'center'
+      });
+    }, 120);
+  }, [expandAncestorsOfNode, isFullTreeView, isMobile, orientation]);
+
+  const handleSearchSubmit = React.useCallback(() => {
+    const firstMatch = searchMatches[0];
+    if (firstMatch) {
+      selectAndScrollToNode(firstMatch);
+    }
+  }, [searchMatches, selectAndScrollToNode]);
 
   // Dynamic lookup for selectedNode's mother details
   const motherDetail = React.useMemo(() => {
@@ -1206,14 +1281,32 @@ export default function GiaPhaTree() {
 
   // Dynamic search tracking highlight
   const isSearchMatched = (node: AncestorNode) => {
-    if (!searchTerm) return false;
-    return node.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-           (node.title && node.title.toLowerCase().includes(searchTerm.toLowerCase()));
+    return doesNodeMatchSearch(node, searchTerm);
   };
+
+  const connectorThickness = 1;
+  const connectorBase = {
+    backgroundColor: settings.treeLineColor,
+    opacity: 0.74,
+    borderRadius: 999
+  };
+  const connectorHorizontalStyle = (width: string = 'auto'): React.CSSProperties => ({
+    ...connectorBase,
+    width,
+    height: `${connectorThickness}px`
+  });
+  const connectorVerticalStyle = (height: string): React.CSSProperties => ({
+    backgroundColor: settings.treeLineColor,
+    opacity: 0.74,
+    borderRadius: 999,
+    width: `${connectorThickness}px`,
+    height
+  });
 
   // RECURSIVE RENDERER FOR VERTICAL TREE DESCENDANT
   const renderVerticalNode = (node: AncestorNode): React.ReactNode => {
-    const hasChildren = node.children && node.children.length > 0;
+    const childNodes = (node.children || []).filter(child => child?.name?.trim());
+    const hasChildren = childNodes.length > 0;
     const isCollapsed = collapsedNodes[node.id];
     const isSelected = selectedNode?.id === node.id;
     const matched = isSearchMatched(node);
@@ -1299,7 +1392,7 @@ export default function GiaPhaTree() {
 
     const handleClickNode = () => {
       setSelectedNode(node);
-      if (isMobile) {
+      if (isMobile || isFullTreeView) {
         setIsMobileModalOpen(true);
       }
     };
@@ -1421,14 +1514,14 @@ export default function GiaPhaTree() {
         {hasChildren && !isCollapsed && (
           <div className="flex flex-col items-center w-full" id={`vt-node-branches-${node.id}`}>
             {/* Split parent bottom vertical node line */}
-            <div className="h-5" style={{ width: `${settings.treeLineThickness}px`, backgroundColor: settings.treeLineColor, opacity: 0.25 }}></div>
+            <div style={connectorVerticalStyle('22px')}></div>
 
             {/* Horizontal line row container */}
             <div className="flex justify-center relative w-full pt-3">
-              {node.children!.map((child, idx) => {
-                const totalKids = node.children!.length;
+              {childNodes.map((child, idx) => {
+                const totalKids = childNodes.length;
                 return (
-                  <div key={child.id} className="relative flex flex-col items-center" style={{ minWidth: isMobile ? '140px' : `${settings.treeSpacingX}px` }}>
+                  <div key={child.id} className="relative flex flex-col items-center pt-[14px]" style={{ minWidth: isMobile ? '140px' : `${settings.treeSpacingX}px` }}>
                     
                     {/* Horizontal link spanning across children */}
                     {totalKids > 1 && (
@@ -1440,12 +1533,12 @@ export default function GiaPhaTree() {
                               ? 'left-0 right-1/2' 
                               : 'left-0 right-0'
                         }`} 
-                        style={{ height: `${settings.treeLineThickness}px`, backgroundColor: settings.treeLineColor, opacity: 0.25 }}
+                        style={connectorHorizontalStyle()}
                       />
                     )}
 
                     {/* Small vertical link coming from above into each child card top */}
-                    <div className="absolute top-0 left-1/2 -translate-x-1/2 h-3" style={{ width: `${settings.treeLineThickness}px`, backgroundColor: settings.treeLineColor, opacity: 0.25 }}></div>
+                    <div className="absolute top-0 left-1/2 -translate-x-1/2" style={connectorVerticalStyle('14px')}></div>
 
                     {/* Recursive tree call */}
                     {renderVerticalNode(child)}
@@ -1461,7 +1554,8 @@ export default function GiaPhaTree() {
 
   // RECURSIVE RENDERER FOR HORIZONTAL LINEAGE NAVIGATION
   const renderHorizontalNode = (node: AncestorNode): React.ReactNode => {
-    const hasChildren = node.children && node.children.length > 0;
+    const childNodes = (node.children || []).filter(child => child?.name?.trim());
+    const hasChildren = childNodes.length > 0;
     const isCollapsed = collapsedNodes[node.id];
     const isSelected = selectedNode?.id === node.id;
     const matched = isSearchMatched(node);
@@ -1547,7 +1641,7 @@ export default function GiaPhaTree() {
 
     const handleClickNode = () => {
       setSelectedNode(node);
-      if (isMobile) {
+      if (isMobile || isFullTreeView) {
         setIsMobileModalOpen(true);
       }
     };
@@ -1663,15 +1757,31 @@ export default function GiaPhaTree() {
         {hasChildren && !isCollapsed && (
           <div className="flex items-center" id={`hz-node-branches-${node.id}`}>
             {/* Outgoing horizontal line from current parent card right to grandchildren column */}
-            <div className="w-4" style={{ height: `${settings.treeLineThickness}px`, backgroundColor: settings.treeLineColor, opacity: 0.25 }}></div>
+            <div style={connectorHorizontalStyle('22px')}></div>
 
-            {/* Vertical column organizing siblings stacked vertically */}
-            <div className="flex flex-col relative pl-3 space-y-2" style={{ borderLeft: `${settings.treeLineThickness}px solid ${settings.treeLineColor}44` }}>
-              {node.children!.map((child, idx) => {
+            {/* Child column. The vertical rail only spans first child center to last child center. */}
+            <div className="flex flex-col relative">
+              {childNodes.map((child, idx) => {
+                const totalKids = childNodes.length;
                 return (
-                  <div key={child.id} className="relative flex items-center">
-                    {/* Tiny branch horizontal entering arrow into each child */}
-                    <div className="absolute top-1/2 -left-3 w-3" style={{ height: `${settings.treeLineThickness}px`, backgroundColor: settings.treeLineColor, opacity: 0.25 }}></div>
+                  <div key={child.id} className="relative flex items-center pl-5 py-1">
+                    {totalKids > 1 && (
+                      <div
+                        className={`absolute left-0 ${
+                          idx === 0
+                            ? 'top-1/2 bottom-0'
+                            : idx === totalKids - 1
+                              ? 'top-0 bottom-1/2'
+                              : 'top-0 bottom-0'
+                        }`}
+                        style={{
+                          ...connectorBase,
+                          width: `${connectorThickness}px`
+                        }}
+                      />
+                    )}
+                    {/* Branch segment enters the child card at the middle of its left border. */}
+                    <div className="absolute top-1/2 -translate-y-1/2 left-0" style={connectorHorizontalStyle('20px')}></div>
                     {renderHorizontalNode(child)}
                   </div>
                 );
@@ -1760,6 +1870,19 @@ export default function GiaPhaTree() {
             </button>
           </div>
 
+          <button
+            onClick={() => setIsFullTreeView(prev => !prev)}
+            className={`px-3 py-1.5 text-xs font-sans font-medium rounded shadow-sm transition-all border flex items-center gap-1.5 ${
+              isFullTreeView
+                ? 'bg-primary border-primary text-silk-paper'
+                : 'bg-white border-[#8c716e]/20 hover:border-primary text-ink-charcoal/70 hover:text-primary'
+            }`}
+            title="Mở rộng phả đồ toàn chiều ngang; thông tin xác thực mở bằng popup khi chọn người"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+            <span>{isFullTreeView ? 'Thu gọn phả đồ' : 'Mở rộng phả đồ'}</span>
+          </button>
+
           {/* Global expand controls */}
           <div className="flex gap-1">
             <button
@@ -1767,14 +1890,14 @@ export default function GiaPhaTree() {
               className="px-3 py-1.5 bg-white border border-[#8c716e]/20 hover:border-primary text-ink-charcoal/70 hover:text-primary text-[11px] font-sans rounded shadow-sm"
               title="Mở toàn nhánh"
             >
-              Mở hết
+              Bung nhánh
             </button>
             <button
               onClick={handleCollapseAll}
               className="px-3 py-1.5 bg-white border border-[#8c716e]/20 hover:border-primary text-ink-charcoal/70 hover:text-primary text-[11px] font-sans rounded shadow-sm"
               title="Gọn sơ đồ"
             >
-              Đóng hết
+              Thu nhánh
             </button>
           </div>
 
@@ -1817,10 +1940,10 @@ export default function GiaPhaTree() {
       </section>
 
       {/* Main Grid: Render panel with Scroll Canvas on Left, biography detailed worksheet on Right */}
-      <section className="grid grid-cols-1 xl:grid-cols-12 gap-8 items-start">
+      <section className={`${isFullTreeView ? 'block' : 'grid grid-cols-1 xl:grid-cols-12 gap-8'} items-start`}>
         
         {/* Visual responsive Scroll-box parent canvas */}
-        <div className="xl:col-span-8 bg-[#fafaf5] shadow-inner rounded-sm p-4 relative border border-[#8c716e]/10" style={{ minHeight: '580px' }}>
+        <div className={`${isFullTreeView ? 'w-full' : 'xl:col-span-8'} bg-[#fafaf5] shadow-inner rounded-sm p-4 relative border border-[#8c716e]/10`} style={{ minHeight: '580px' }}>
           
           {/* Subtle watermark overlay layout background */}
           <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 opacity-[0.02] text-primary select-none pointer-events-none text-[220px] font-serif font-black">
@@ -1846,16 +1969,37 @@ export default function GiaPhaTree() {
           </div>
 
           {/* Search dynamic filter input inside canvas */}
-          <div className="mb-4 relative z-10 max-w-sm">
+          <div className="mb-4 relative z-10 max-w-xl">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-ink-charcoal/40" />
+            <div className="flex gap-2">
             <input
               type="text"
               placeholder="Nhập tên cụ tổ, năm sinh để rực bái vọng trích..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleSearchSubmit();
+                }
+              }}
               className="bg-white border border-[#8c716e]/20 rounded-md pl-9 pr-4 py-2 text-xs w-full focus:outline-none focus:border-primary text-ink-charcoal placeholder-ink-charcoal/40"
               id="inside-search-tree"
             />
+            <button
+              type="button"
+              onClick={handleSearchSubmit}
+              disabled={!searchTerm.trim() || searchMatches.length === 0}
+              className="px-3 py-2 bg-primary disabled:bg-ink-charcoal/20 disabled:text-ink-charcoal/40 text-silk-paper rounded-md text-xs font-semibold shadow-sm"
+            >
+              Tìm
+            </button>
+            </div>
+            {searchTerm.trim() && (
+              <div className="mt-1 text-[10px] font-mono text-[#7b5800]">
+                {searchMatches.length > 0 ? `${searchMatches.length} kết quả. Nhấn Enter để tới kết quả đầu tiên.` : 'Không tìm thấy trong phả đồ.'}
+              </div>
+            )}
           </div>
 
           {/* TREE CANVAS PORT - SCROLLABLE PANEL */}
@@ -1865,7 +2009,7 @@ export default function GiaPhaTree() {
             onMouseMove={handleMouseMove}
             onMouseUp={handleMouseUp}
             onMouseLeave={handleMouseLeave}
-            className={`overflow-auto w-full max-h-[640px] pb-10 scrollbar-thin relative ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
+            className={`overflow-auto w-full ${isFullTreeView ? 'max-h-[calc(100vh-260px)]' : 'max-h-[640px]'} pb-10 scrollbar-thin relative ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
             id="tree-viewport-canvas"
           >
             <div 
@@ -1900,7 +2044,7 @@ export default function GiaPhaTree() {
         </div>
 
         {/* Biography detailed worksheet panel and Live modification form on Right */}
-        <div className="xl:col-span-4 space-y-6" id="right-biography-sheet">
+        <div className={`${isFullTreeView ? 'hidden' : 'xl:col-span-4'} space-y-6`} id="right-biography-sheet">
           {selectedNode ? (
             <div className="bg-[#fafaf5] rounded-sm border border-[#7b5800]/20 p-6 shadow-md space-y-6 relative overflow-hidden" id="tree-authoritative-profile">
               
@@ -3374,7 +3518,7 @@ export default function GiaPhaTree() {
       {/* MOBILE POPUP DIALOG FOR COMPACT NOTE CARD CLICK EXPANSIONS */}
       {isMobileModalOpen && selectedNode && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs transition-opacity animate-fade-in">
-          <div className="bg-[#fafaf5] border-2 border-[#7b5800] rounded-lg max-w-md w-full max-h-[90vh] overflow-y-auto shadow-2xl relative p-6 space-y-5">
+          <div className={`bg-[#fafaf5] border-2 border-[#7b5800] rounded-lg ${isFullTreeView ? 'max-w-2xl' : 'max-w-md'} w-full max-h-[90vh] overflow-y-auto shadow-2xl relative p-6 space-y-5`}>
             
             {/* Close button top right */}
             <button
@@ -3391,7 +3535,10 @@ export default function GiaPhaTree() {
 
             {/* Hero names */}
             <div className="space-y-1.5 border-b border-[#8c716e]/20 pb-3">
-              <span className="text-[9px] font-mono text-[#7b5800] tracking-widest uppercase block font-semibold mb-1">Xác thực gia phả</span>
+              <span className="text-[9px] font-mono text-[#7b5800] tracking-widest uppercase font-semibold mb-1 flex items-center gap-1">
+                <Bookmark className="w-3.5 h-3.5 animate-pulse" />
+                <span>Xác thực gia phả</span>
+              </span>
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="font-serif text-xl font-bold text-primary">{selectedNode.name}</h3>
               </div>
@@ -3448,17 +3595,55 @@ export default function GiaPhaTree() {
             <div className="space-y-3.5 text-xs font-sans animate-fade-in">
               
                {/* Sinh mất correctly mapped */}
-              <div className="bg-white p-3 rounded border border-black/[0.03] flex items-center gap-3">
+              <div
+                onClick={() => setShowExactDates(!showExactDates)}
+                className="bg-white p-3 rounded border border-black/[0.03] flex items-center gap-3 cursor-pointer hover:bg-amber-50/40 hover:border-amber-200/50 transition-all select-none"
+              >
                 <Calendar className="w-4 h-4 text-[#7b5800]" />
-                <div>
+                <div className="flex-1">
                   <span className="block text-[8px] font-mono uppercase text-ink-charcoal/40 tracking-wider">Sinh thời & Tạ thế</span>
                   <span className="font-semibold text-primary">
                     {(selectedNode.isLiving || (!selectedNode.deathYear && selectedNode.birthYear && parseInt(selectedNode.birthYear) > 1920)) 
                       ? `${selectedNode.birthYear || '?'}` 
                       : `${selectedNode.birthYear || '?'} – ${selectedNode.deathYear || '?'}`}
                   </span>
+                  <span className="block text-[8px] text-[#7b5800] font-mono font-bold pt-1">
+                    {showExactDates ? "▲ Thu gọn" : "▼ Xem chi tiết"}
+                  </span>
                 </div>
               </div>
+
+              {showExactDates && (
+                <div className="bg-rose-50/50 p-3 rounded border border-rose-100/50 text-[10.5px] text-rose-950 space-y-3 shadow-xs animate-fade-in">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1 text-left">
+                      <span className="block text-[8px] font-mono text-rose-950/60 uppercase tracking-wide">Chi tiết Ngày sinh</span>
+                      <span className="font-semibold block text-xs text-primary bg-white/70 px-2 py-1 rounded border border-rose-100/30">
+                        {selectedNode.solarBirthDate ? `${selectedNode.solarBirthDate} (Dương lịch)` : "Chưa cập nhật ngày dương lịch"}
+                      </span>
+                      {selectedNode.solarBirthDate && convertSolarToLunarText(selectedNode.solarBirthDate) ? (
+                        <div className="text-[10px] text-[#7b5800] bg-amber-50/80 border border-amber-100 px-2 py-1 rounded-sm font-medium">
+                          Quy đổi Âm lịch: <strong>{convertSolarToLunarText(selectedNode.solarBirthDate)}</strong>
+                        </div>
+                      ) : null}
+                    </div>
+
+                    {!selectedNodeIsLiving && (
+                      <div className="space-y-1 text-left">
+                        <span className="block text-[8px] font-mono text-rose-950/60 uppercase tracking-wide">Chi tiết Ngày mất</span>
+                        <span className="font-semibold block text-xs text-primary bg-white/70 px-2 py-1 rounded border border-rose-100/30">
+                          {selectedNode.solarDeathDate ? `${selectedNode.solarDeathDate} (Dương lịch)` : "Chưa cập nhật ngày dương lịch"}
+                        </span>
+                        {selectedNode.solarDeathDate && convertSolarToLunarText(selectedNode.solarDeathDate) ? (
+                          <div className="text-[10px] text-rose-950 bg-rose-100/40 border border-rose-200/30 px-2 py-1 rounded-sm font-medium">
+                            Quy đổi Âm lịch: <strong>{convertSolarToLunarText(selectedNode.solarDeathDate)}</strong>
+                          </div>
+                        ) : null}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Lunar Death Date address */}
               <div 
