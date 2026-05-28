@@ -1,40 +1,56 @@
 import { Solar, Lunar } from 'lunar-javascript';
 
+const parseSolarDateParts = (solarDateStr?: string): { day: number; month: number; year: number } | null => {
+  if (!solarDateStr) return null;
+
+  const cleanStr = solarDateStr.trim();
+  const parts = cleanStr.includes('/') ? cleanStr.split('/') : cleanStr.split('-');
+  if (parts.length !== 3) return null;
+
+  let day = 0;
+  let month = 0;
+  let year = 0;
+
+  if (cleanStr.includes('-') && parts[0].length === 4) {
+    year = parseInt(parts[0], 10);
+    month = parseInt(parts[1], 10);
+    day = parseInt(parts[2], 10);
+  } else {
+    const first = parseInt(parts[0], 10);
+    const second = parseInt(parts[1], 10);
+    year = parseInt(parts[2], 10);
+
+    if (year < 100) {
+      year += year >= 30 ? 1900 : 2000;
+    }
+
+    if (first > 12 && second <= 12) {
+      day = first;
+      month = second;
+    } else if (second > 12 && first <= 12) {
+      month = first;
+      day = second;
+    } else {
+      day = first;
+      month = second;
+    }
+  }
+
+  if (isNaN(day) || isNaN(month) || isNaN(year)) return null;
+  if (day < 1 || day > 31 || month < 1 || month > 12 || year < 1000 || year > 2150) return null;
+
+  return { day, month, year };
+};
+
 /**
  * Converts a Solar Date string (DD/MM/YYYY) into Lunar Date with Can Chi,
  * e.g., "19/04/1990" -> "24/03 Canh Ngọ"
  */
 export function convertSolarToLunarText(solarDateStr?: string): string {
-  if (!solarDateStr) return '';
-  
-  // Clean string and split by / or -
-  const cleanStr = solarDateStr.trim();
-  const parts = cleanStr.includes('/') ? cleanStr.split('/') : cleanStr.split('-');
-  
-  if (parts.length !== 3) return '';
-  
-  let day = 0;
-  let month = 0;
-  let year = 0;
-  
-  if (cleanStr.includes('/')) {
-    // DD/MM/YYYY
-    day = parseInt(parts[0], 10);
-    month = parseInt(parts[1], 10);
-    year = parseInt(parts[2], 10);
-  } else {
-    // YYYY-MM-DD
-    year = parseInt(parts[0], 10);
-    month = parseInt(parts[1], 10);
-    day = parseInt(parts[2], 10);
-  }
-  
-  if (isNaN(day) || isNaN(month) || isNaN(year)) return '';
-  
-  // Basic boundary checks
-  if (day < 1 || day > 31 || month < 1 || month > 12 || year < 1000 || year > 2150) {
-    return '';
-  }
+  const parts = parseSolarDateParts(solarDateStr);
+  if (!parts) return '';
+
+  const { day, month, year } = parts;
   
   try {
     const solar = Solar.fromYmd(year, month, day);
@@ -65,6 +81,23 @@ export function convertSolarToLunarText(solarDateStr?: string): string {
     return `${dStr}/${mStr}${leapSuffix} ${canChiYear}`;
   } catch (error) {
     console.warn('Lunar conversion failure for:', solarDateStr, error);
+    return '';
+  }
+}
+
+export function deriveLunarAnniversaryFromSolarDeathDate(solarDeathDate?: string): string {
+  const parts = parseSolarDateParts(solarDeathDate);
+  if (!parts) return '';
+
+  try {
+    const solar = Solar.fromYmd(parts.year, parts.month, parts.day);
+    const lunar = solar.getLunar();
+    const lunarMonth = Math.abs(lunar.getMonth());
+    const monthLabel = lunarMonth === 1 ? 'Giêng' : lunarMonth === 12 ? 'Chạp' : String(lunarMonth).padStart(2, '0');
+    const leapSuffix = lunar.getMonth() < 0 ? ' nhuận' : '';
+    return `Ngày ${String(lunar.getDay()).padStart(2, '0')} tháng ${monthLabel}${leapSuffix} (Âm lịch)`;
+  } catch (error) {
+    console.warn('Lunar anniversary derivation failure for:', solarDeathDate, error);
     return '';
   }
 }

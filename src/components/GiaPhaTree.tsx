@@ -6,7 +6,7 @@
 import React from 'react';
 import { ANCESTRAL_TREE } from '../data/lineageData';
 import { AncestorNode } from '../types';
-import { convertSolarToLunarText, getAnniversaryCountdown } from '../utils/lunarConverter';
+import { convertSolarToLunarText, deriveLunarAnniversaryFromSolarDeathDate, getAnniversaryCountdown } from '../utils/lunarConverter';
 import { getPersistedTreeData, savePersistedTreeData, getAppSettings } from '../utils/configManager';
 import { 
   Search, 
@@ -1686,8 +1686,11 @@ export default function GiaPhaTree() {
   const selectedNodeIsLiving = selectedNode
     ? (selectedNode.isLiving || (!selectedNode.deathYear && selectedNode.birthYear && parseInt(selectedNode.birthYear) > 1920))
     : false;
-  const anniversaryInfo = (selectedNode && !selectedNodeIsLiving && selectedNode.lunarAnniversary)
-    ? getAnniversaryCountdown(selectedNode.lunarAnniversary)
+  const effectiveLunarAnniversary = selectedNode
+    ? (selectedNode.lunarAnniversary || deriveLunarAnniversaryFromSolarDeathDate(selectedNode.solarDeathDate))
+    : '';
+  const anniversaryInfo = (selectedNode && !selectedNodeIsLiving && effectiveLunarAnniversary)
+    ? getAnniversaryCountdown(effectiveLunarAnniversary)
     : null;
   const selectedSpouses = selectedNode ? getSpouseNames(selectedNode) : [];
 
@@ -2014,7 +2017,7 @@ export default function GiaPhaTree() {
                     </div>
                     <div className="font-semibold text-rose-950 flex items-center space-x-1">
                       <Scroll className="w-3.5 h-3.5 text-rose-700" />
-                      <span className="truncate">{selectedNode.lunarAnniversary || 'Chưa khảo cứu'}</span>
+                      <span className="truncate">{effectiveLunarAnniversary || 'Chưa khảo cứu'}</span>
                     </div>
                     <div className="flex items-center text-[8.5px] text-rose-800 hover:underline font-mono font-bold pt-0.5">
                       <span>{showAnniversaryDetails ? "▲ Thu gọn" : "▼ Xem chi tiết"}</span>
@@ -2055,14 +2058,14 @@ export default function GiaPhaTree() {
                   )}
 
                   {/* Show anniversary detailed panel below */}
-                  {showAnniversaryDetails && !selectedNode.isLiving && selectedNode.lunarAnniversary && (
+                  {showAnniversaryDetails && !selectedNode.isLiving && effectiveLunarAnniversary && (
                     <div className="bg-rose-50/40 p-4 rounded border border-rose-100/50 text-[11px] text-rose-950 space-y-2 col-span-1 md:col-span-2 shadow-sm animate-fade-in">
                       <div className="flex items-center gap-1.5 font-bold text-rose-800 uppercase tracking-widest text-[9px] font-mono border-b border-rose-150 pb-1.5 mb-2">
                         <Scroll className="w-3.5 h-3.5 text-rose-700 shadow-none" />
                         Chi tiết Kỷ nhật (Ngày giỗ năm nay)
                       </div>
                       {(() => {
-                        const info = getAnniversaryCountdown(selectedNode.lunarAnniversary);
+                        const info = getAnniversaryCountdown(effectiveLunarAnniversary);
                         if (!info) return <span className="text-rose-950/50">Chưa thể xác định kỵ nhật năm nay</span>;
                         return (
                           <div className="space-y-2 text-xs text-rose-950 leading-relaxed font-sans">
@@ -3466,7 +3469,7 @@ export default function GiaPhaTree() {
                   <Scroll className="w-4 h-4 text-rose-700 mt-0.5" />
                   <div className="w-full text-left">
                     <span className="block text-[8px] font-mono uppercase text-rose-950/40 tracking-wider">Kỵ nhật (Âm lịch)</span>
-                    <span className="font-semibold text-rose-950 block">{selectedNode.lunarAnniversary || 'Chưa khảo trích'}</span>
+                    <span className="font-semibold text-rose-950 block">{effectiveLunarAnniversary || 'Chưa khảo trích'}</span>
                   </div>
                 </div>
                 <div className="pl-7 flex items-center text-[8px] text-rose-800 font-mono font-bold leading-none">
@@ -3475,14 +3478,14 @@ export default function GiaPhaTree() {
               </div>
 
               {/* Show anniversary details on mobile directly under */}
-              {showAnniversaryDetails && !selectedNode.isLiving && selectedNode.lunarAnniversary && (
+              {showAnniversaryDetails && !selectedNode.isLiving && effectiveLunarAnniversary && (
                 <div className="bg-rose-50/40 p-3 rounded border border-rose-100/50 text-[10.5px] text-rose-950 space-y-1.5 text-left shadow-xs animate-fade-in">
                   <div className="font-bold text-rose-800 uppercase tracking-widest text-[8px] font-mono border-b border-rose-950/5 pb-1 mb-1.5 flex items-center gap-1">
                     <Scroll className="w-3 h-3 text-rose-700 hover:shadow-none" />
                     Chi tiết Ngày giỗ năm nay
                   </div>
                   {(() => {
-                    const info = getAnniversaryCountdown(selectedNode.lunarAnniversary);
+                    const info = getAnniversaryCountdown(effectiveLunarAnniversary);
                     if (!info) return <span className="text-rose-950/50">Chưa xác định kỵ nhật năm nay</span>;
                     return (
                       <div className="space-y-1 bg-white/40 p-2 rounded border border-rose-100/20 leading-relaxed font-sans">
