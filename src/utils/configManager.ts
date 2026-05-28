@@ -402,6 +402,65 @@ export function buildTreeFromFlatList(flatList: any[], existingTreeToMerge?: any
       }
     }
 
+    // Re-detect the first column of each section using accent-insensitive headers.
+    // The broad detection above can otherwise be overwritten by detail columns such
+    // as "Số điện thoại của Vợ/Chồng", causing the spouse name to be skipped.
+    if (rowObj._headers) {
+      const normalizeHeader = (value: string) => value
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/đ/g, "d")
+        .replace(/Đ/g, "D")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+
+      let firstFatherIdx = -1;
+      let firstMotherIdx = -1;
+      let firstSpouseIdx = -1;
+      let firstChildIdx = -1;
+
+      for (let i = 0; i < rowObj._headers.length; i++) {
+        const cleanH = normalizeHeader(rowObj._headers[i]);
+        if (
+          firstFatherIdx === -1 &&
+          (cleanH.includes("ho va ten cha ruot") || cleanH === "cha" || cleanH === "cha ruot")
+        ) {
+          firstFatherIdx = i;
+        }
+        if (
+          firstMotherIdx === -1 &&
+          (cleanH.includes("ho va ten me ruot") || cleanH === "me" || cleanH === "me ruot")
+        ) {
+          firstMotherIdx = i;
+        }
+        if (
+          firstSpouseIdx === -1 &&
+          (
+            cleanH.includes("ho va ten vo/chong") ||
+            cleanH === "vo/chong" ||
+            cleanH === "vo chong" ||
+            cleanH === "vo" ||
+            cleanH === "chong" ||
+            cleanH === "phoi ngau"
+          )
+        ) {
+          firstSpouseIdx = i;
+        }
+        if (
+          firstChildIdx === -1 &&
+          (cleanH.includes("con ruot 1") || cleanH.startsWith("con 1") || cleanH.includes("con thu 1"))
+        ) {
+          firstChildIdx = i;
+        }
+      }
+
+      if (firstFatherIdx !== -1) fatherIdx = firstFatherIdx;
+      if (firstMotherIdx !== -1) motherIdx = firstMotherIdx;
+      if (firstSpouseIdx !== -1) spouseIdx = firstSpouseIdx;
+      if (firstChildIdx !== -1) child1Idx = firstChildIdx;
+    }
+
     // If limits aren't found in succession, default boundaries to full width
     const totalHeaders = rowObj._headers ? rowObj._headers.length : 100;
     const fLimit = fatherIdx !== -1 ? fatherIdx : totalHeaders;
@@ -467,6 +526,28 @@ export function buildTreeFromFlatList(flatList: any[], existingTreeToMerge?: any
     const fatherName = fatherIdx !== -1 ? getValInBounds(["họ và tên cha ruột", "cha", "father"], fatherIdx, mLimit) || undefined : undefined;
     const motherName = motherIdx !== -1 ? getValInBounds(["họ và tên mẹ ruột", "mẹ", "mother"], motherIdx, sLimit) || undefined : undefined;
     const spouseName = spouseIdx !== -1 ? getValInBounds(["họ và tên vợ/chồng", "vợ/chồng", "vợ", "chồng", "spouse"], spouseIdx, cLimit) || undefined : undefined;
+
+    const getRelativeDetailVal = (keys: string[], start: number, end: number) => {
+      if (!rowObj._headers || !rowObj._rawValues) return "";
+      const normalizeHeader = (value: string) => value
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/đ/g, "d")
+        .replace(/Đ/g, "D")
+        .replace(/[^a-z0-9/ ]+/gi, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+
+      for (let i = start; i < end; i++) {
+        if (i >= rowObj._headers.length) break;
+        const cleanH = normalizeHeader(rowObj._headers[i]);
+        if (keys.some(key => cleanH.includes(key))) {
+          return String(rowObj._rawValues[i] || "").trim();
+        }
+      }
+      return "";
+    };
 
     // Additional relative details parsed directly from child's row
     let _fatherDetails = undefined;
@@ -591,17 +672,33 @@ export function buildTreeFromFlatList(flatList: any[], existingTreeToMerge?: any
         spouseDeathYr = yMatch ? yMatch[0] : spouseDeath.trim();
       }
 
+      const spouseDetailResidence = spouseResidence || (spouseIdx !== -1 ? getRelativeDetailVal(["noi o", "dia chi", "residence"], spouseIdx, cLimit) : "");
+      const spouseDetailPhone = spousePhone || (spouseIdx !== -1 ? getRelativeDetailVal(["so dien thoai", "sdt", "phone"], spouseIdx, cLimit) : "");
+      const spouseDetailStatus = spouseStatus || (spouseIdx !== -1 ? getRelativeDetailVal(["tinh trang", "trang thai", "status"], spouseIdx, cLimit) : "");
+      const spouseDetailBirth = spouseBirth || (spouseIdx !== -1 ? getRelativeDetailVal(["ngay sinh", "nam sinh", "birth"], spouseIdx, cLimit) : "");
+      const spouseDetailDeath = spouseDeath || (spouseIdx !== -1 ? getRelativeDetailVal(["ngay thang nam mat", "ngay mat", "nam mat", "death"], spouseIdx, cLimit) : "");
+      const spouseDetailBurial = spouseBurial || (spouseIdx !== -1 ? getRelativeDetailVal(["noi an tang", "an tang", "burial"], spouseIdx, cLimit) : "");
+      const spouseDetailIsLiving = spouseDetailStatus
+        ? !spouseDetailStatus.toLowerCase().includes("mat") && !spouseDetailStatus.toLowerCase().includes("khuat")
+        : spouseIsLiving;
+      const spouseDetailBirthYear = spouseDetailBirth
+        ? (String(spouseDetailBirth).match(/\b\d{4}\b/)?.[0] || spouseDetailBirth.trim())
+        : spouseBirthYr;
+      const spouseDetailDeathYear = spouseDetailDeath
+        ? (String(spouseDetailDeath).match(/\b\d{4}\b/)?.[0] || spouseDetailDeath.trim())
+        : spouseDeathYr;
+
       spouseDetails.push({
         name: spouseName.trim(),
-        residence: spouseResidence || undefined,
-        phone1: spousePhone || undefined,
-        birthYear: spouseBirthYr || undefined,
-        solarBirthDate: spouseBirth || undefined,
-        isLiving: spouseIsLiving,
-        deathYear: spouseDeathYr || undefined,
-        solarDeathDate: spouseDeath || undefined,
-        burialPlace: spouseBurial || undefined,
-        deathPlace: spouseBurial || undefined
+        residence: spouseDetailResidence || undefined,
+        phone1: spouseDetailPhone || undefined,
+        birthYear: spouseDetailBirthYear || undefined,
+        solarBirthDate: spouseDetailBirth || undefined,
+        isLiving: spouseDetailDeath ? false : spouseDetailIsLiving,
+        deathYear: spouseDetailDeathYear || undefined,
+        solarDeathDate: spouseDetailDeath || undefined,
+        burialPlace: spouseDetailBurial || undefined,
+        deathPlace: spouseDetailBurial || undefined
       });
     }
 
@@ -664,14 +761,53 @@ export function buildTreeFromFlatList(flatList: any[], existingTreeToMerge?: any
     nodeMap[node.id] = node;
   });
 
+  // Guard against spreadsheet cycles or reversed links. A parent must be from an
+  // earlier generation than the child; otherwise root detection can collapse to
+  // the first row and hide the actual ancestral tree.
+  normalizedNodes.forEach((node) => {
+    if (!node.parentId || !nodeMap[node.parentId]) return;
+
+    const parentNode = nodeMap[node.parentId];
+    const nodeGen = Number(node._explicitGeneration ?? node.generation);
+    const parentGen = Number(parentNode._explicitGeneration ?? parentNode.generation);
+
+    if (
+      Number.isFinite(nodeGen) &&
+      Number.isFinite(parentGen) &&
+      (nodeGen <= 0 || parentGen >= nodeGen)
+    ) {
+      node._ignoredParentId = node.parentId;
+      node.parentId = undefined;
+      return;
+    }
+
+    if (
+      parentNode.parentId === node.id &&
+      (!Number.isFinite(nodeGen) || !Number.isFinite(parentGen) || nodeGen <= parentGen)
+    ) {
+      node._ignoredParentId = node.parentId;
+      node.parentId = undefined;
+    }
+  });
+
   // Extract nested children from standard "Họ và tên con ruột X" columns
   normalizedNodes.forEach((node) => {
     if (!node._headers || !node._rawValues) return;
     
     node._headers.forEach((h: string, colIdx: number) => {
       const cleanHeader = h.trim().toLowerCase();
-      // Inspect columns for "Họ và tên con ruột X" or "Con ruột X"
-      if (cleanHeader.includes("con ruột") || cleanHeader.startsWith("con ")) {
+      // Inspect only child-name columns like "Con ruột 1".
+      // Skip companion detail columns such as "Giới tính con ruột 1".
+      const isChildNameColumn =
+        (cleanHeader.includes("con ruột") || cleanHeader.startsWith("con ")) &&
+        !cleanHeader.includes("giới tính") &&
+        !cleanHeader.includes("gender") &&
+        !cleanHeader.includes("ngày sinh") &&
+        !cleanHeader.includes("năm sinh") &&
+        !cleanHeader.includes("số điện thoại") &&
+        !cleanHeader.includes("tình trạng");
+
+      if (isChildNameColumn) {
         const childName = (node._rawValues[colIdx] || "").trim();
         // Skip placeholders
         if (childName && childName !== "undefined" && !childName.toLowerCase().includes("con ruột") && !childName.includes("Họ và tên")) {
@@ -687,11 +823,17 @@ export function buildTreeFromFlatList(flatList: any[], existingTreeToMerge?: any
             }
           }
 
+          const spouseNames = Array.isArray(node.spouseDetails) && node.spouseDetails.length > 0
+            ? node.spouseDetails.map((spouse: any) => String(spouse?.name || "").trim()).filter(Boolean)
+            : String(node.spouse || "").split(/[,\/;\-\+]+/).map((spouse: string) => spouse.trim()).filter(Boolean);
+          const inferredMotherName = node.gender !== "nữ" && spouseNames.length === 1 ? spouseNames[0] : undefined;
+
           // Check if this child already has their OWN row in the database
-          const alreadyHasOwnRow = normalizedNodes.some(n => 
+          const existingChildNode = normalizedNodes.find(n => 
             cleanNameForMatching(n.name) === cleanNameForMatching(childName) &&
             (n.generation === undefined || Math.abs(n.generation - ((node.generation || 1) + 1)) <= 1)
           );
+          const alreadyHasOwnRow = !!existingChildNode;
 
           if (!alreadyHasOwnRow) {
             const virtualChildId = `virtual-${node.id}-child-${colIdx}`;
@@ -704,6 +846,7 @@ export function buildTreeFromFlatList(flatList: any[], existingTreeToMerge?: any
                 generation: node.generation ? node.generation + 1 : undefined,
                 gender: childGender,
                 parentId: node.id,
+                motherName: inferredMotherName,
                 isLiving: true,
                 children: []
               };
@@ -711,6 +854,16 @@ export function buildTreeFromFlatList(flatList: any[], existingTreeToMerge?: any
               nodeMap[virtualChildId] = virtualChildNode;
               normalizedNodes.push(virtualChildNode);
               virtualChildrenCount++;
+            }
+          } else if (existingChildNode) {
+            if (!existingChildNode.parentId || String(existingChildNode.id || "").startsWith("virtual-")) {
+              existingChildNode.parentId = node.id;
+            }
+            if (!existingChildNode.gender || String(existingChildNode.id || "").startsWith("virtual-")) {
+              existingChildNode.gender = childGender;
+            }
+            if (!existingChildNode.motherName && inferredMotherName) {
+              existingChildNode.motherName = inferredMotherName;
             }
           }
         }
@@ -886,10 +1039,34 @@ export function buildTreeFromFlatList(flatList: any[], existingTreeToMerge?: any
   };
 
   // Find absolute roots: nodes that have no parents and are NOT spouses of someone else
-  const absoluteRoots = normalizedNodes.filter(node => 
+  let absoluteRoots = normalizedNodes.filter(node => 
     (!node.parentId || !nodeMap[node.parentId]) && 
     !isSpouseOfSomeone(node)
   );
+
+  if (absoluteRoots.length === 0 && normalizedNodes.length > 0) {
+    const rootCandidate = [...normalizedNodes]
+      .filter(node => !isSpouseOfSomeone(node))
+      .sort((a, b) => {
+        const aGen = Number(a._explicitGeneration ?? a.generation);
+        const bGen = Number(b._explicitGeneration ?? b.generation);
+        const safeAGen = Number.isFinite(aGen) ? aGen : Number.MAX_SAFE_INTEGER;
+        const safeBGen = Number.isFinite(bGen) ? bGen : Number.MAX_SAFE_INTEGER;
+        return safeAGen - safeBGen;
+      })[0];
+
+    if (rootCandidate) {
+      rootCandidate._ignoredParentId = rootCandidate.parentId;
+      rootCandidate.parentId = undefined;
+      normalizedNodes.forEach((node) => {
+        if (Array.isArray(node.children)) {
+          node.children = node.children.filter((child: any) => child.id !== rootCandidate.id);
+        }
+      });
+      leavesTrack.delete(rootCandidate.id);
+      absoluteRoots = [rootCandidate];
+    }
+  }
 
   // Topological Generation propagation: Automatically compute missing generations
   const visitedNodes = new Set<string>();

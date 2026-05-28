@@ -1,7 +1,8 @@
 import React from 'react';
+import * as XLSX from 'xlsx';
 import { 
   Folder, FolderOpen, Save, RefreshCw, FileText, Image, Sliders, Palette, Link, 
-  HelpCircle, CheckCircle, AlertTriangle, Play, HelpCircle as QuestionIcon, Plus, Eye, Key, Send
+  HelpCircle, CheckCircle, AlertTriangle, Play, HelpCircle as QuestionIcon, Plus, Eye, Key, Send, Upload
 } from 'lucide-react';
 import { 
   AppConfig, getAppSettings, saveAppSettings, resetAppSettings, 
@@ -22,6 +23,7 @@ export default function AdminDashboardSection() {
   const [settings, setSettings] = React.useState<AppConfig>(getAppSettings());
   const [isSaved, setIsSaved] = React.useState(false);
   const [isSyncing, setIsSyncing] = React.useState(false);
+  const [isImportingFile, setIsImportingFile] = React.useState(false);
   const [syncStatus, setSyncStatus] = React.useState<{type: 'success'|'error'|'idle', msg: string}>({type: 'idle', msg: ''});
   const [syncMode, setSyncMode] = React.useState<'overwrite' | 'merge'>('overwrite');
 
@@ -53,12 +55,12 @@ export default function AdminDashboardSection() {
 
   const handleAdminLogin = (e: React.FormEvent) => {
     e.preventDefault();
-    if (passwordInput === "admin" || passwordInput === "123456" || passwordInput === "caogia2026") {
+    if (passwordInput === "123") {
       setIsAdminLoggedIn(true);
       localStorage.setItem("caogia_admin_authorized", "true");
       setLoginError("");
     } else {
-      setLoginError("Mật khẩu Quản trị không chính xác! Thử lại '123456'.");
+      setLoginError("Mật khẩu Quản trị không chính xác! Thử lại '123'.");
     }
   };
 
@@ -82,6 +84,99 @@ export default function AdminDashboardSection() {
     }
   };
 
+  const persistImportedRows = (rows: any[], sourceLabel: string) => {
+    if (rows.length === 0) {
+      throw new Error("File rỗng hoặc không đúng định dạng cột tiêu đề.");
+    }
+
+    const existingTreeToMerge = syncMode === 'merge' ? getPersistedTreeData(ANCESTRAL_TREE) : undefined;
+    const newTreeData = buildTreeFromFlatList(rows, existingTreeToMerge);
+
+    if (!newTreeData || !newTreeData.id) {
+      throw new Error("Không thể dựng cây phả hệ từ dữ liệu vừa nhập. Hãy kiểm tra cột generation, parentId hoặc tên cha/mẹ.");
+    }
+
+    savePersistedTreeData(newTreeData);
+
+    if (newTreeData._diagnostics) {
+      setDiagnostics(newTreeData._diagnostics);
+    }
+
+    setSyncStatus({
+      type: 'success',
+      msg: `${sourceLabel}: đã nhập thành công ${rows.length} dòng dữ liệu. Cây phả hệ đã được cập nhật.`
+    });
+  };
+
+  const parseWorksheetToRows = (worksheet: XLSX.WorkSheet): any[] => {
+    const matrix = XLSX.utils.sheet_to_json<string[]>(worksheet, {
+      header: 1,
+      raw: false,
+      defval: ""
+    });
+
+    if (matrix.length < 2) return [];
+
+    const headers = matrix[0].map((header) => String(header || "").trim());
+    return matrix.slice(1).reduce<any[]>((rows, values) => {
+      const rawValues = headers.map((_, index) => String(values[index] || "").trim());
+      if (rawValues.every((value) => !value)) return rows;
+
+      const rowObj: Record<string, any> = {};
+      headers.forEach((header, index) => {
+        rowObj[header] = rawValues[index] || "";
+      });
+
+      rowObj._headers = headers;
+      rowObj._rawValues = rawValues;
+      rows.push(rowObj);
+      return rows;
+    }, []);
+  };
+
+  const handleImportLineageFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+
+    if (!file) return;
+
+    const fileName = file.name.toLowerCase();
+    const isCsv = fileName.endsWith(".csv") || file.type === "text/csv";
+    const isExcel = fileName.endsWith(".xlsx") || fileName.endsWith(".xls");
+
+    if (!isCsv && !isExcel) {
+      setSyncStatus({type: 'error', msg: 'Chỉ hỗ trợ file .csv, .xlsx hoặc .xls.'});
+      return;
+    }
+
+    setIsImportingFile(true);
+    setSyncStatus({type: 'idle', msg: `Đang đọc file: ${file.name}...`});
+
+    try {
+      if (isCsv) {
+        const csvText = await file.text();
+        persistImportedRows(parseCSVToObjects(csvText), file.name);
+      } else {
+        const workbook = XLSX.read(await file.arrayBuffer(), { type: "array" });
+        const firstSheetName = workbook.SheetNames[0];
+        if (!firstSheetName) {
+          throw new Error("File Excel không có sheet dữ liệu.");
+        }
+
+        const rows = parseWorksheetToRows(workbook.Sheets[firstSheetName]);
+        persistImportedRows(rows, `${file.name} / ${firstSheetName}`);
+      }
+    } catch (err: any) {
+      console.error(err);
+      setSyncStatus({
+        type: 'error',
+        msg: err.message || 'Lỗi bất định khi đọc file dữ liệu.'
+      });
+    } finally {
+      setIsImportingFile(false);
+    }
+  };
+
   // Google Sheet Synchronize function via direct CSV download endpoint
   const handleSyncGoogleSheet = async () => {
     if (!settings.googleSheetId.trim()) {
@@ -97,14 +192,25 @@ export default function AdminDashboardSection() {
       const sheetIdClean = settings.googleSheetId.trim();
       // Supports standard sheet ID extraction from full link
       let finalId = sheetIdClean;
+      let finalGid = "";
       if (sheetIdClean.includes("docs.google.com/spreadsheets")) {
         const matches = sheetIdClean.match(/\/d\/([a-zA-Z0-9-_]+)/);
         if (matches && matches[1]) {
           finalId = matches[1];
         }
+        const gidMatches = sheetIdClean.match(/[?#&]gid=(\d+)/);
+        if (gidMatches && gidMatches[1]) {
+          finalGid = gidMatches[1];
+        }
+      } else {
+        const idWithGidMatches = sheetIdClean.match(/^([a-zA-Z0-9-_]+)(?:[#?&]gid=(\d+))?$/);
+        if (idWithGidMatches) {
+          finalId = idWithGidMatches[1];
+          finalGid = idWithGidMatches[2] || "";
+        }
       }
 
-      const csvUrl = `https://docs.google.com/spreadsheets/d/${finalId}/export?format=csv`;
+      const csvUrl = `https://docs.google.com/spreadsheets/d/${finalId}/export?format=csv${finalGid ? `&gid=${finalGid}` : ""}`;
       
       const response = await fetch(csvUrl);
       if (!response.ok) {
@@ -131,7 +237,7 @@ export default function AdminDashboardSection() {
       // Save settings state
       const updatedSettings = {
         ...settings,
-        googleSheetId: finalId,
+        googleSheetId: finalGid ? `${finalId}#gid=${finalGid}` : finalId,
         googleSheetSyncEnabled: true,
         googleSheetLastSynced: new Date().toLocaleString('vi-VN')
       };
@@ -232,7 +338,7 @@ export default function AdminDashboardSection() {
               required
             />
             <p className="text-[10px] text-primary/75 italic">
-              *Mật khẩu dùng thử nhanh: <strong>123456</strong> hoặc <strong>admin</strong>
+              *Mật khẩu dùng thử nhanh: <strong>123</strong>
             </p>
           </div>
 
@@ -411,6 +517,38 @@ export default function AdminDashboardSection() {
                     </div>
                   </div>
 
+                  <div className="space-y-2 border-t border-emerald-200/50 pt-3">
+                    <label className="text-[10px] font-mono font-bold text-emerald-950/70 uppercase">
+                      Hoặc nhập trực tiếp từ file Excel/CSV trên máy
+                    </label>
+                    <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
+                      <label
+                        className={`inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded text-xs font-sans font-bold shadow-sm transition-colors border cursor-pointer ${
+                          isImportingFile
+                            ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-wait'
+                            : 'bg-white hover:bg-emerald-50 text-emerald-900 border-emerald-300'
+                        }`}
+                      >
+                        {isImportingFile ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isImportingFile ? 'ĐANG NHẬP FILE...' : 'CHỌN FILE EXCEL/CSV'}</span>
+                        <input
+                          type="file"
+                          accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+                          onChange={handleImportLineageFile}
+                          disabled={isImportingFile}
+                          className="sr-only"
+                        />
+                      </label>
+                      <span className="text-[10px] text-emerald-900/65 leading-relaxed">
+                        Có thể chọn .csv, .xlsx hoặc .xls. File Excel sẽ đọc sheet đầu tiên, rồi ghi đè hoặc gộp theo chế độ đang chọn.
+                      </span>
+                    </div>
+                  </div>
+
                   {settings.googleSheetLastSynced && (
                     <p className="text-[10px] font-mono text-emerald-800/70">
                       📅 Lần đồng bộ cuối: <strong>{settings.googleSheetLastSynced}</strong>
@@ -438,12 +576,12 @@ export default function AdminDashboardSection() {
                       <span>Hướng dẫn thiết lập các cột tương thích trên Google Sheet</span>
                     </span>
                     <a
-                      href="/mau-excel-gia-pha-chuan.csv"
-                      download="mau-excel-gia-pha-chuan.csv"
+                      href="/mau-excel-gia-pha-chuan-v3.xlsx"
+                      download="mau-excel-gia-pha-chuan-v3.xlsx"
                       className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-700 hover:bg-amber-800 text-white rounded text-[10.5px] font-sans font-extrabold shadow-sm hover:shadow transition-all shrink-0 cursor-pointer text-center"
                     >
                       <FileText className="w-3.5 h-3.5" />
-                      <span>📥 TẢI FILE MẪU EXCEL CHUẨN (.CSV)</span>
+                      <span>📥 TẢI FILE MẪU EXCEL CHUẨN (.XLSX)</span>
                     </a>
                   </div>
                   
@@ -458,7 +596,8 @@ export default function AdminDashboardSection() {
                       <div>• generation <span className="text-slate-400 font-sans">(Số đời: 1, 2, 3...)</span></div>
                       <div>• parentId <span className="text-slate-400 font-sans">(Mã id của cha mẹ)</span></div>
                       <div>• gender <span className="text-slate-400 font-sans">(nam / nữ)</span></div>
-                      <div>• birthYear <span className="text-slate-400 font-sans">(Năm sinh)</span></div>
+                      <div>• Ngày sinh <span className="text-slate-400 font-sans">(VD: 10/03/1960)</span></div>
+                      <div>• birthYear <span className="text-slate-400 font-sans">(chỉ năm sinh nếu dùng cột rút gọn)</span></div>
                       <div>• deathYear <span className="text-slate-400 font-sans">(Năm mất)</span></div>
                       <div>• spouse <span className="text-slate-400 font-sans">(Tên Vợ/Chồng)</span></div>
                       <div>• rankRole <span className="text-slate-400 font-sans">(Danh xưng phả cổ)</span></div>

@@ -428,6 +428,10 @@ const computeClanLeaderRules = (root: AncestorNode): Record<string, LineageSpec>
   return specs;
 };
 
+const MIN_TREE_ZOOM = 50;
+const MAX_TREE_ZOOM = 200;
+const TREE_ZOOM_STEP = 10;
+
 export default function GiaPhaTree() {
   const [treeData, setTreeData] = React.useState<AncestorNode>(() => getPersistedTreeData(ANCESTRAL_TREE));
   const [searchTerm, setSearchTerm] = React.useState('');
@@ -463,6 +467,18 @@ export default function GiaPhaTree() {
   // Interactive UI configurations
   const [zoomLevel, setZoomLevel] = React.useState<number>(100);
   const [orientation, setOrientation] = React.useState<'vertical' | 'horizontal'>('vertical');
+
+  const zoomOut = React.useCallback(() => {
+    setZoomLevel(prev => Math.max(MIN_TREE_ZOOM, prev - TREE_ZOOM_STEP));
+  }, []);
+
+  const zoomIn = React.useCallback(() => {
+    setZoomLevel(prev => Math.min(MAX_TREE_ZOOM, prev + TREE_ZOOM_STEP));
+  }, []);
+
+  const resetZoom = React.useCallback(() => {
+    setZoomLevel(100);
+  }, []);
   
   // Admin Mode protection (Only admin can modify tree on web)
   const [isAdmin, setIsAdmin] = React.useState(false);
@@ -766,6 +782,23 @@ export default function GiaPhaTree() {
   const parseSpouses = (spouseStr?: string): string[] => {
     if (!spouseStr) return [];
     return spouseStr.split(/[,\/;\-\+]+/).map(s => s.trim()).filter(Boolean);
+  };
+
+  const getSpouseNames = (node: AncestorNode): string[] => {
+    const names = parseSpouses(node.spouse);
+    const seen = new Set(names.map(name => name.toLowerCase().replace(/\s*\(.*\)\s*/g, '').trim()));
+
+    node.spouseDetails?.forEach(detail => {
+      const name = detail?.name?.trim();
+      if (!name) return;
+      const key = name.toLowerCase().replace(/\s*\(.*\)\s*/g, '').trim();
+      if (!seen.has(key)) {
+        seen.add(key);
+        names.push(name);
+      }
+    });
+
+    return names;
   };
 
   // Traverses and appends a child
@@ -1132,13 +1165,13 @@ export default function GiaPhaTree() {
   const handleAdminLogin = (e: React.FormEvent) => {
     e.preventDefault();
     // Default password is empty/admin but provide automatic direct fast-pass bypass for developers
-    if (adminPasswordInput.trim().toLowerCase() === 'admin' || !adminPasswordInput.trim()) {
+    if (adminPasswordInput.trim() === '123') {
       setIsAdmin(true);
       setShowAdminLoginModal(false);
       setAdminLoginError('');
       setAdminPasswordInput('');
     } else {
-      setAdminLoginError('Sai mật mã định danh. Nhập "admin" hoặc bấm Xác Thực Nhanh để tiếp tục.');
+      setAdminLoginError('Sai mật mã định danh. Nhập "123" để tiếp tục.');
     }
   };
 
@@ -1184,7 +1217,7 @@ export default function GiaPhaTree() {
     const isCollapsed = collapsedNodes[node.id];
     const isSelected = selectedNode?.id === node.id;
     const matched = isSearchMatched(node);
-    const spouses = parseSpouses(node.spouse);
+    const spouses = getSpouseNames(node);
     
     // Living state check: true if marked isLiving or if there is no year of death recorded
     const isLiving = node.isLiving || (!node.deathYear && node.birthYear && parseInt(node.birthYear) > 1920);
@@ -1432,7 +1465,7 @@ export default function GiaPhaTree() {
     const isCollapsed = collapsedNodes[node.id];
     const isSelected = selectedNode?.id === node.id;
     const matched = isSearchMatched(node);
-    const spouses = parseSpouses(node.spouse);
+    const spouses = getSpouseNames(node);
 
     // Living state check: true if marked isLiving or if there is no year of death recorded
     const isLiving = node.isLiving || (!node.deathYear && node.birthYear && parseInt(node.birthYear) > 1920);
@@ -1656,6 +1689,7 @@ export default function GiaPhaTree() {
   const anniversaryInfo = (selectedNode && !selectedNodeIsLiving && selectedNode.lunarAnniversary)
     ? getAnniversaryCountdown(selectedNode.lunarAnniversary)
     : null;
+  const selectedSpouses = selectedNode ? getSpouseNames(selectedNode) : [];
 
   return (
     <div className="space-y-8 animate-fade-in" id="giapha-root-box">
@@ -1674,7 +1708,7 @@ export default function GiaPhaTree() {
           {/* Zoom buttons */}
           <div className="bg-white border border-[#8c716e]/20 rounded p-1 flex items-center space-x-1 shadow-sm">
             <button 
-              onClick={() => setZoomLevel(prev => Math.max(60, prev - 10))}
+              onClick={zoomOut}
               className="p-1.5 hover:bg-[#eeeee9] rounded text-ink-charcoal/75 text-xs font-semibold flex items-center"
               title="Thu nhỏ"
             >
@@ -1684,14 +1718,14 @@ export default function GiaPhaTree() {
               {zoomLevel}%
             </span>
             <button 
-              onClick={() => setZoomLevel(prev => Math.min(150, prev + 10))}
+              onClick={zoomIn}
               className="p-1.5 hover:bg-[#eeeee9] rounded text-ink-charcoal/75"
               title="Phóng to"
             >
               <ZoomIn className="w-4 h-4" />
             </button>
             <button 
-              onClick={() => setZoomLevel(100)}
+              onClick={resetZoom}
               className="p-1.5 hover:bg-[#eeeee9] rounded text-ink-charcoal/50 hover:text-primary"
               title="Mặc định"
             >
@@ -1828,16 +1862,16 @@ export default function GiaPhaTree() {
             onMouseMove={handleMouseMove}
             onMouseUp={handleMouseUp}
             onMouseLeave={handleMouseLeave}
-            className={`overflow-auto w-full max-h-[640px] pb-10 scrollbar-thin ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
+            className={`overflow-auto w-full max-h-[640px] pb-10 scrollbar-thin relative ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
             id="tree-viewport-canvas"
           >
             <div 
-              className="origin-top-left transition-transform duration-200 py-6"
+              className="origin-top-left transition-[zoom] duration-200 py-6"
               style={{ 
-                transform: `scale(${zoomLevel / 100})`, 
+                zoom: zoomLevel / 100,
                 width: orientation === 'vertical' ? 'max-content' : 'max-content',
                 minWidth: '100%' 
-              }}
+              } as React.CSSProperties}
             >
               {orientation === 'vertical' ? (
                 // Classical vertical centered tree
@@ -2225,10 +2259,10 @@ export default function GiaPhaTree() {
                   <div className="bg-white/80 p-3 rounded border border-black/[0.03] space-y-1.5 md:col-span-2">
                     <span className="block text-ink-charcoal/40 text-[9px] font-mono uppercase tracking-wider">Phối ngẫu thất thất (Vợ / Chồng)</span>
                     <div className="font-semibold text-ink-charcoal space-y-1.5">
-                      {parseSpouses(selectedNode.spouse).length > 0 ? (
-                        parseSpouses(selectedNode.spouse).map((sp, idx) => {
+                      {selectedSpouses.length > 0 ? (
+                        selectedSpouses.map((sp, idx) => {
                           const isFemale = selectedNode.gender === 'nữ';
-                          const totalSpouses = parseSpouses(selectedNode.spouse).length;
+                          const totalSpouses = selectedSpouses.length;
                           const spouseRanks = isFemale ? (totalSpouses <= 1 ? ["Chồng"] : ["Chồng đầu", "Chồng thứ"]) : ["Chính thất (Vợ đầu & sinh cả)", "Thứ thất (Vợ thứ hai)", "Kế thất (Vợ thứ ba)"];
                           const rankLabel = isFemale ? (totalSpouses <= 1 ? "Chồng" : (idx === 0 ? "Chồng đầu" : "Chồng thứ")) : (idx < spouseRanks.length ? spouseRanks[idx] : `Khắp phụ (Phối ngẫu thứ ${idx + 1})`);
                           
@@ -2662,14 +2696,14 @@ export default function GiaPhaTree() {
                             {/* Spouses mother assignments dropdown */}
                             <div className="space-y-1">
                               <label className="text-[9px] font-mono text-ink-charcoal/50 uppercase">Mẹ sinh thành (Vợ cụ nào)</label>
-                              {parseSpouses(selectedNode.spouse).length > 0 ? (
+                              {selectedSpouses.length > 0 ? (
                                 <select
                                   value={newMemberMother}
                                   onChange={(e) => setNewMemberMother(e.target.value)}
                                   className="w-full bg-white border border-[#8c716e]/20 rounded-sm py-1 px-2 text-xs focus:outline-none focus:border-primary"
                                 >
                                   <option value="">-- Chưa rõ / Trưởng chi thất truyền --</option>
-                                  {parseSpouses(selectedNode.spouse).map((sp, idx) => (
+                                  {selectedSpouses.map((sp, idx) => (
                                     <option key={idx} value={sp}>{sp} (Vợ thứ {idx+1})</option>
                                   ))}
                                 </select>
@@ -3575,12 +3609,12 @@ export default function GiaPhaTree() {
                 <span className="block text-[8px] font-mono uppercase text-ink-charcoal/40 tracking-wider">
                   {selectedNode.gender === 'nữ' ? "Phối ngẫu liệt vị (Thông tin chồng)" : "Phối ngẫu liệt vị (Thông tin vợ)"}
                 </span>
-                {parseSpouses(selectedNode.spouse).length > 0 ? (
+                {selectedSpouses.length > 0 ? (
                   <div className="space-y-1.5 font-sans">
-                    {parseSpouses(selectedNode.spouse).map((sp, idx) => {
+                    {selectedSpouses.map((sp, idx) => {
                       const isFem = selectedNode.gender === 'nữ';
                       const spRanks = ["Vợ cả (Chính thất)", "Vợ thứ hai (Thứ thất)", "Vợ thứ ba (Kế thất)"];
-                      const totalSp = parseSpouses(selectedNode.spouse).length;
+                      const totalSp = selectedSpouses.length;
                       const spLabel = isFem ? (totalSp <= 1 ? "Chồng" : (idx === 0 ? "Chồng đầu" : "Chồng thứ")) : (idx < spRanks.length ? spRanks[idx] : `Vợ thứ ${idx + 1}`);
                       
                       const cleanSpouseName = sp.toLowerCase().replace(/\s*\(.*\)\s*/g, '').trim();
@@ -3703,7 +3737,7 @@ export default function GiaPhaTree() {
             </div>
 
             <p className="text-[11px] text-ink-charcoal/60 leading-relaxed">
-              Vui lòng nhập mật mã định danh quản trị chi họ để mở khoá tính năng sửa đổi, sáp nhập con cháu mới. Mật mã mặc định là <strong>"admin"</strong>.
+              Vui lòng nhập mật mã định danh quản trị chi họ để mở khoá tính năng sửa đổi, sáp nhập con cháu mới. Mật mã test tạm thời là <strong>"123"</strong>.
             </p>
 
             <form onSubmit={handleAdminLogin} className="space-y-3">
@@ -3712,7 +3746,7 @@ export default function GiaPhaTree() {
                 <input
                   type="password"
                   required
-                  placeholder="Nhập 'admin'..."
+                  placeholder="Nhập '123'..."
                   value={adminPasswordInput}
                   onChange={(e) => setAdminPasswordInput(e.target.value)}
                   className="w-full bg-white border border-[#8c716e]/30 rounded p-2 text-xs focus:outline-none focus:border-amber-600"
